@@ -216,8 +216,55 @@ let symbol (t : t) ~addr =
   | None -> None
   | Some (_, location) ->
     assert (Int64.(location.start_addr <= addr));
-    Option.some_if Int64.(location.start_addr + of_int location.size < addr) location
+    Option.some_if Int64.(addr < location.start_addr + of_int location.size) location
 ;;
+
+module%test _ = struct
+  open Core
+
+  let%expect_test "symbol lookup respects function bounds" =
+    let t =
+      {|1000 10 first
+1010 8 second
+1020 4 after_gap
+|}
+      |> String.split ~on:'\n'
+      |> Sequence.of_list
+      |> Sequence.filter_map ~f:parse_line
+      |> map_of_sequence_prefer_later
+    in
+    List.iter
+      [ 0xfffL (* before any function *)
+      ; 0x1000L (* first byte of [first] *)
+      ; 0x1008L
+      ; 0x100fL (* last byte of [first] *)
+      ; 0x1010L (* first byte of [second], immediately after [first] *)
+      ; 0x1017L (* last byte of [second] *)
+      ; 0x1018L (* one past the end of [second] *)
+      ; 0x101cL (* in the gap between [second] and [after_gap] *)
+      ; 0x1023L (* last byte of [after_gap] *)
+      ; 0x1024L (* one past the end of [after_gap] *)
+      ]
+      ~f:(fun addr ->
+        let function_ =
+          symbol t ~addr |> Option.map ~f:(fun location -> location.function_)
+        in
+        print_s [%message "" ~addr:(addr : Int64.Hex.t) (function_ : string option)]);
+    [%expect
+      {|
+      ((addr 0xfff) (function_ ()))
+      ((addr 0x1000) (function_ (first)))
+      ((addr 0x1008) (function_ (first)))
+      ((addr 0x100f) (function_ (first)))
+      ((addr 0x1010) (function_ (second)))
+      ((addr 0x1017) (function_ (second)))
+      ((addr 0x1018) (function_ ()))
+      ((addr 0x101c) (function_ ()))
+      ((addr 0x1023) (function_ (after_gap)))
+      ((addr 0x1024) (function_ ()))
+      |}]
+  ;;
+end
 
 module Table = struct
   type nonrec t = (Pid.t, t) Hashtbl.t
